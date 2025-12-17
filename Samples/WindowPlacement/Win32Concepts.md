@@ -1,9 +1,9 @@
 # Win32 Windowing Concepts
 
-This README is paired with the RememberingWindowPositions readme and the header
-files located in this directory.
+This README is paired with the header files located in this directory.
 
-- [RememberingWindowPositions.md](RememberingWindowPositions.md)
+It is intended as a prelude for the [RememberingWindowPositions.md](RememberingWindowPositions.md) readme in this directory.
+
 - [PlacementEx.h](cpp\inc\PlacementEx.h)
 - [MiscUser32.h](cpp\inc\MiscUser32.h)
 - [MonitorData.h](cpp\inc\MonitorData.h)

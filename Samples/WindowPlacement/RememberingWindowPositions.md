@@ -12,8 +12,47 @@ This README is paired with the header files in the cpp\inc directory.
 The intended audience of this file is developers who are using or modifying
 these headers in apps or frameworks.
 
+## Overview
+
+**PlacementEx** (defined in [PlacementEx.h](cpp\inc\PlacementEx.h)) is a C++
+class that handles the suprisingly complicated process of storing & restoring
+window state between launches. For example, storing a window's position when it
+closes and using that to pick an initial position when the app launches, to
+match what users expect. As described in detail later in this document,
+PlacementEx is a modern replacement for the APIs
+[`SetWindowPlacement`](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-setwindowplacement)
+and
+[`GetWindowPlacement`](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-getwindowplacement),
+which served this purpose in the past, but are now no longer sufficient.
+
+### Background
+
+Users expect windows to remember at least some of their position & state between
+launches. The system does not do this automatically; instead, Windows provides
+the APIs `GetWindowPlacement` and `SetWindowPlacement` for applications to use.
+However, in the years (decades) since these APIs were introduced (circa Windows
+3.1), many new windowing concepts were added to Windows: for example, multiple
+monitors, Arrangment (Snapping), and Virtual Desktops. Apps must manually track
+this information—if an app remembers its Maximized state or its position on
+secondary monitors, it is tracking the state itself. However, this is hard to do
+correctly and can result in picking unexpected positions, especially when
+monitors change between closing and re-opening an application, or when an
+application is closed while Arranged.
+
+This README, and [PlacementEx.h](cpp\inc\PlacementEx.h), introduce fresh
+guidance for storing window positions. Apps of all sizes and complexity can use
+these headers to store window positions. Like the time when
+`Get`/`SetWindowPlacement` were new (circa Win3.1), apps can simply
+`Get`/`SetPlacementEx` and not worry about Arranged positions, monitor changes,
+virtual desktops, and the other 'problems' that apps using only
+`Get`/`SetWindowPlacement` have hit in the past.
+
+### Prerequisites
+
 Please read the [Win32Concepts](Win32Concepts.md) page before reading this one.
 This readme heavily refers to the concepts discussed on the Win32 Concepts page.
+
+### Related APIs
 
 These header files use only public APIs. In some cases, these APIs were added
 in recent releases, but PlacementEx does not require these APIs, offering

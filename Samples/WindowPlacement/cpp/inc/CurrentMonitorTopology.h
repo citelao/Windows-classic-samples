@@ -313,7 +313,7 @@ CurrentMonitorTopology::RefreshMonitorData(bool force)
     // torn state).
     //
     // If the topology ID is zero (API not available), fall back to always
-    // recomputing the monitor data (on every display change), and incrementing
+    // recomputing the monitor data (on every display change) and incrementing
     // a local ID valid only on the current thread.
     //
     // If called with force, we're being called because the thread changed
