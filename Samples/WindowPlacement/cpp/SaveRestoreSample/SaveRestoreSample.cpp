@@ -1,6 +1,5 @@
 
 #define USE_VIRTUAL_DESKTOP_APIS
-#define USE_WINDOW_ACTION_APIS
 #include "User32Utils.h"
 #include "resource.h"
 #include "windowsx.h"

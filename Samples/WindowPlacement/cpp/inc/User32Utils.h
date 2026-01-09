@@ -12,7 +12,6 @@
 #include <strsafe.h>
 #include <optional>
 #include <algorithm>
-#include <cmath>
 
 #include "MonitorData.h"
 #include "MiscUser32.h"
@@ -26,13 +25,5 @@
 #include "VirtualDesktopIds.h"
 #endif
 
-#ifdef USE_WINDOW_ACTION_APIS
-bool IsApplyWindowActionSupported();
-bool ApplyWindowActionWrapper(HWND hwnd, WINDOW_ACTION* action);
-#endif
-
-#include "PlacementEx.h"
-
-#ifdef USE_WINDOW_ACTION_APIS
 #include "WindowActions.h"
-#endif
+#include "PlacementEx.h"

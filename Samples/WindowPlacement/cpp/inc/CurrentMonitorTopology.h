@@ -166,19 +166,9 @@ public:
     }
 
 private:
-    // Note: This function attempts to dynamically load (GetProcAddress) a
-    // recently-added API:
-    //
-    //  user32!GetCurrentMonitorTopologyId
-    //
-    // This API returns a non-zero unique ID for the monitor topology. If any
-    // of the monitors change, this ID is updated. If the API is not available,
-    // this returns 0.
-    //
-    // Note: this API was added to user32 in GE_RELEASE but is not present in
-    // header files, so it must be dynamically loaded.
+    // Calls the api user32!GetCurrentMonitorTopologyId
     // https://learn.microsoft.com/en-us/windows/win32/winmsg/winuser/nf-winuser-getcurrentmonitortopologyid
-    static UINT GetCurrentMonitorTopologyId();
+    static UINT CallGetCurrentMonitorTopologyId();
 
     // Called for each monitor when syncing the monitor data with the current
     // monitor topology. This queries for some additional data, stores the data
@@ -316,42 +306,33 @@ CurrentMonitorTopology::MonitorEnumProc(
 inline void
 CurrentMonitorTopology::RefreshMonitorData(bool force)
 {
-    // There is a new API GetCurrentMonitorTopologyId, added in GE_RELEASE.
+    // The GetCurrentMonitorTopologyId API was added in GE_RELEASE. This
+    // returns an ID that is incremented whenever the monitors change. This is
+    // used to know if the current monitor data needs to be recomputed, and if
+    // the monitors change while reading the monitor data (to avoid ever using
+    // torn state).
     //
-    // We use this API if it is available to know the current topology ID.
-    // This makes this ID global (shared with all apps).
+    // If the topology ID is zero (API not available), fall back to always
+    // recomputing the monitor data (on every display change), and incrementing
+    // a local ID valid only on the current thread.
     //
-    // Using the system's ID also allows us to skip unneeded work when we get
-    // several WM_DISPLAYCHANGE in a row. It's likely we receive the first one
-    // after all changes to the monitors have been made, so we can throw out
-    // subsequent messages by comparing the topology ID and finding it hasn't
-    // changed.
-    const UINT topologyId = GetCurrentMonitorTopologyId();
-    if (topologyId)
+    // If called with force, we're being called because the thread changed
+    // its DPI awareness. In that case, always rebuild the monitor lists (to
+    // create the per-awareness list that just became needed).
+    const UINT topologyId = CallGetCurrentMonitorTopologyId();
+
+    if (topologyId == 0)
     {
-        // If called with force, we're being called because the thread changed
-        // its DPI awareness, requiring that we rebuild the monitor lists
-        // because the number of awarenesses we're maintaining has changed, not
-        // because we think the monitors have changed.
-        if (!force && (m_lastTopologyId == topologyId))
-        {
-            return;
-        }
-        m_lastTopologyId = topologyId;
-    }
-    else
-    {
-        // Fallback (topology ID API not available): Increment the ID every
-        // time we receive a display change or setting change.
-        // This ID could be used by someone using this class in the same way
-        // that we use the API when it is available (to know if anything about
-        // the monitors may have changed between two points in time).
         m_lastTopologyId++;
+    }
+    else if (!force && (m_lastTopologyId == topologyId))
+    {
+        return;
     }
 
     bool succeeded = true;
-
-    m_numMonitors = GetSystemMetrics(SM_CMONITORS);
+    UINT numMonitors = GetSystemMetrics(SM_CMONITORS);
+    std::vector<SharedMonitorPtr> newMonitorLists[NUM_DPI_AWARENESS];
 
     DPI_AWARENESS_CONTEXT dpiPrev = GetThreadDpiAwarenessContext();
     for (UINT i = 0; i < NUM_DPI_AWARENESS; i++)
@@ -369,18 +350,12 @@ CurrentMonitorTopology::RefreshMonitorData(bool force)
             (i == 1) ? DPI_AWARENESS_CONTEXT_SYSTEM_AWARE :
                        DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
 
-        // TODO: Build new data in a temp list and swap it with the real list
-        // iff successful? (avoiding ever leaving the state invalid, without
-        // any monitors)
-
-        // Delete the previous monitors in the list.
-        m_monitorLists[i].clear();
-
         // Build the monitor list.
         if (!EnumDisplayMonitors(nullptr, nullptr,
-                MonitorEnumProc, reinterpret_cast<LPARAM>(&m_monitorLists[i])))
+                MonitorEnumProc, reinterpret_cast<LPARAM>(&newMonitorLists[i])))
         {
             succeeded = false;
+            break;
         }
     }
     SetThreadDpiAwarenessContext(dpiPrev);
@@ -388,19 +363,26 @@ CurrentMonitorTopology::RefreshMonitorData(bool force)
     // If we succeeded but the topology ID has changed since we started, the
     // data we've gathered is invalid. Don't treat this as a success. We know
     // in this case (and other failures) that it was caused by a mode change
-    // that we haven't yet been notified for (and hopefully the next time we
-    // try will be very soon and will succeed).
+    // that we haven't yet been notified for, and we'll soon get another display
+    // change message and try again.
     if (succeeded &&
         topologyId &&
-        (topologyId != GetCurrentMonitorTopologyId()))
+        (topologyId != CallGetCurrentMonitorTopologyId()))
     {
         succeeded = false;
     }
 
-    // Iff the operation succeeded, notify anyone that has registered for
-    // topology change messages.
     if (succeeded)
     {
+        // Update the stored topology id and monitor data.
+        m_lastTopologyId = topologyId;
+        m_numMonitors = numMonitors;
+        for (UINT i = 0; i < NUM_DPI_AWARENESS; i++)
+        {
+            m_monitorLists[i] = newMonitorLists[i];
+        }
+
+        // Notify anyone that registered for topology change messages.
         NotifyWindowsForTopologyChange();
     }
 }
@@ -436,10 +418,6 @@ CurrentMonitorTopology::MonitorFromPoint(
             // small monitor that are both close to a point would prefer the
             // smaller monitor (because its center is closer to the point,
             // even if the wider monitor's edge is really closer).
-            //
-            // See the MonitorFromPoint implementation (internal):
-            // MONITORFROMPOINTALGORITHM, onecoreuap/windows/core/ntuser/rtl/mmrtl.cxx
-            // https://microsoft.visualstudio.com/DefaultCollection/OS/_git/0d54b6ef-7283-444f-847a-343728d58a4d?path=%2fonecoreuap%2fwindows%2fcore%2fntuser%2frtl%2fmmrtl.cxx&version=GBofficial/ge_current_directadept_hip1&line=126&lineEnd=126&lineStartColumn=8&lineEndColumn=34&lineStyle=plain
 
             POINT ptCenter = {
                 rc.left + (RECTWIDTH(rc) / 2),
@@ -528,13 +506,8 @@ CurrentMonitorTopology::MonitorFromRect(
     {
         case Fallback::Nearest:
             // Return the monitor that is closest to the center of the rect.
-            //
             // TODO: This is an approximation. It may not be the best (closest)
             // monitor to the point. We could consider improving this.
-            //
-            // See MonitorFromRect implementation (internal):
-            // MONITORFROMRECTALGORITHM, onecoreuap/windows/core/ntuser/rtl/mmrtl.cxx
-            // https://microsoft.visualstudio.com/DefaultCollection/OS/_git/0d54b6ef-7283-444f-847a-343728d58a4d?path=%2fonecoreuap%2fwindows%2fcore%2fntuser%2frtl%2fmmrtl.cxx&version=GBofficial/ge_current_directadept_hip1&line=371&lineEnd=371&lineStartColumn=8&lineEndColumn=33&lineStyle=plain
             return MonitorFromPoint({
                 rc.left + (RECTWIDTH(rc) / 2),
                 rc.top + (RECTHEIGHT(rc) / 2)
@@ -601,13 +574,14 @@ CurrentMonitorTopology::MonitorFromPastMonitor(
 
 /* static */
 inline UINT
-CurrentMonitorTopology::GetCurrentMonitorTopologyId()
+CurrentMonitorTopology::CallGetCurrentMonitorTopologyId()
 {
     using pfnType = UINT(*)();
     static pfnType pfnGetTopologyId = nullptr;
     static bool loadedApi = false;
 
-    // This public API is not in header files; load it dynamically.
+    // This API was added in GE. To allow the app to run on earlier releases
+    // as well, it is dynamically loaded.
     // https://learn.microsoft.com/en-us/windows/win32/winmsg/winuser/nf-winuser-getcurrentmonitortopologyid
     if (!loadedApi)
     {

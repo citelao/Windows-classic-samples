@@ -135,7 +135,9 @@ public:
         _Out_ PlacementEx* placement);
 
     // Moves a window to a position stored in a PlacementEx.
-    static bool SetPlacement(HWND hwnd, PlacementEx* placement);
+    static bool SetPlacement(
+        HWND hwnd,
+        _Inout_ PlacementEx* placement);
 
     // Stores a placement in the registry.
     void StoreInRegistry(
@@ -156,11 +158,11 @@ public:
     // move the window to it's previous position.
     bool EnterFullScreen(
         HWND hwnd,
-        LONG_PTR styles = WS_CAPTION | WS_THICKFRAME);
+        LONG_PTR stylesToRemove = WS_CAPTION | WS_THICKFRAME);
 
     bool ExitFullScreen(
         HWND hwnd,
-        LONG_PTR styles = WS_CAPTION | WS_THICKFRAME);
+        LONG_PTR stylesToAdd = WS_CAPTION | WS_THICKFRAME);
 
     bool IsFullScreen() const
     {
@@ -254,7 +256,9 @@ public:
         const RECT & workArea);
 
     // Helper to move a normal position from one monitor to another.
-    void AdjustNormalRect(const RECT& rcWorkNew, UINT dpiNew);
+    void AdjustNormalRect(
+        const RECT& rcWorkNew,
+        UINT dpiNew);
 
     // Given an arrangement rect stored from one monitor (work area), adjusts
     // the rect to stay the same relative position (like top-left corner) on
@@ -267,14 +271,11 @@ public:
         bool add,
         LONG_PTR stylesToChange);
 
-#ifdef USE_WINDOW_ACTION_APIS
-    // If available, SetPlacement is implemented mostly using the new API
-    // ApplyWindowAction (in WindowActions.h).
-    // https://learn.microsoft.com/en-us/windows/win32/winmsg/winuser/nf-winuser-applywindowaction
-    static bool ApplyPlacementExAsAction(
+    // If the API ApplyWindowAction is available, SetPlacement is implemented
+    // in this separate function, defined in WindowActions.h.
+    static bool SetPlacementWithApplyWindowAction(
         HWND hwnd,
-        PlacementEx* placement);
-#endif
+        _Inout_ PlacementEx* placement);
 
     // ToString() and FromString() allow you to store a placement in a string,
     // for example to write it to the registry.
@@ -400,9 +401,9 @@ PlacementEx::GetPlacement(
 {
     placement->Clear();
 
-    // PlacementEx is for top-level windows only (parented to the Desktop Window).
-    // For other windows, child or message windows, you should call SetWindowPos
-    // directly.
+    // PlacementEx is for top-level windows only. To position child windows you
+    // should call SetWindowPos directly. (Child windows don't consider monitors,
+    // maximize/minimize, etc, so PlacementEx isn't needed.)
     if (!IsTopLevel(hwnd))
     {
         return false;
@@ -515,6 +516,115 @@ PlacementEx::GetPlacement(
     return true;
 }
 
+// Called by PlacementEx::SetPlacement, if IsApplyWindowActionSupported.
+// This translates the PlacementEx into a WINDOW_ACTION and calls ApplyWindowAction.
+/* static */
+inline bool
+PlacementEx::SetPlacementWithApplyWindowAction(
+    HWND hwnd,
+    _Inout_ PlacementEx* placement)
+{
+    const bool fVirtDesktop = placement->HasFlag(PlacementFlags::VirtualDesktopId);
+    const bool fFullScreen = placement->HasFlag(PlacementFlags::FullScreen);
+
+    // Hide window temporarily if moving multiple times.
+    TempCloakWindowIf hideIf(hwnd, fVirtDesktop || fFullScreen);
+
+    CWindowAction action;
+
+    // Activate by default, unless NoActivate flag.
+    // If setting a virtual desktop this implies NoActivate.
+    if (!placement->HasFlag(PlacementFlags::NoActivate) && !fVirtDesktop)
+    {
+        action.SetActivate();
+    }
+
+    // Show window by default, unless KeepHidden and previously invisible.
+    if (!IsWindowVisible(hwnd) &&
+        !placement->HasFlag(PlacementFlags::KeepHidden))
+    {
+        action.SetVisible();
+    }
+
+    // Set Fit to Monitor by default, unless AllowPartiallyOffScreen.
+    if (!placement->HasFlag(PlacementFlags::AllowPartiallyOffScreen))
+    {
+        action.SetFitToMonitor();
+    }
+
+    // Set the state (Min/Max/Arrange/Restore).
+    //
+    // This is determined by the show command (SW_MAXIMIZE, SW_MINIMIZE, etc),
+    // and by the Arranged PlacementEx flag.
+    //
+    // If Minimize, the two PlacementEx flags RestoreToMaximized/Arranged set
+    // the restore state (when window restores from Min).
+    //
+    // If Arrange, or Min restore to Arrange, the PlacementEx has an arrange
+    // position. This is a rect within the work area in the placement, normally
+    // aligned with 2 or 3 edges of the work area. (Position does not include
+    // invisible frame bounds, WAM_FRAME_BOUNDS.)
+    if (placement->showCmd == SW_MAXIMIZE)
+    {
+        action.SetMaximized();
+    }
+    else if (IsMinimizeShowCmd(placement->showCmd))
+    {
+        if (placement->HasFlag(PlacementFlags::RestoreToMaximized))
+        {
+            action.SetMinRestoreToMaximized();
+        }
+        else if (placement->HasFlag(PlacementFlags::RestoreToArranged))
+        {
+            action.SetMinRestoreToArranged(placement->arrangeRect);
+        }
+        else
+        {
+            action.SetMinimized();
+        }
+    }
+    else if (placement->HasFlag(PlacementFlags::Arranged))
+    {
+        action.SetArranged(placement->arrangeRect);
+    }
+    else
+    {
+        action.SetRestored();
+    }
+
+    // Set the normal rect. This is the restore position if Min/Max/Arrange,
+    // or the window position if restored.
+    action.SetNormalRect(placement->normalRect);
+
+    // Set the work area and DPI. These are from the window/monitor when the
+    // placement was created, and are used to update the position as needed if
+    // the monitors have changed.
+    action.SetPreviousWorkArea(placement->workArea);
+    action.SetPreviousDpi(placement->dpi);
+
+    // Call ApplyWindowAction to apply the changes.
+    if (!action.Apply(hwnd))
+    {
+        return false;
+    }
+
+    // Enter FullScreen, if needed.
+    if (fFullScreen)
+    {
+        placement->EnterFullScreen(hwnd);
+    }
+
+#ifdef USE_VIRTUAL_DESKTOP_APIS
+    // Set virtual desktop ID, if needed.
+    if (fVirtDesktop)
+    {
+        MoveToVirtualDesktop(hwnd, placement->virtualDesktopId);
+    }
+#endif
+
+    return true;
+}
+
 inline bool
 PlacementEx::FindClosestMonitor(_Out_ MonitorData* monitor) const
 {
@@ -530,16 +640,15 @@ PlacementEx::FindClosestMonitor(_Out_ MonitorData* monitor) const
 
 /* static */
 inline bool
-PlacementEx::SetPlacement(HWND hwnd, PlacementEx* placement)
+PlacementEx::SetPlacement(HWND hwnd, _Inout_ PlacementEx* placement)
 {
-#ifdef USE_WINDOW_ACTION_APIS
     // If using the Window Action APIs (ApplyWindowAction), SetPlacement is
-    // handled entirely in ApplyPlacementExAsAction (in WindowActions.h).
+    // handled mostly by the API ApplyWindowActions:
+    // https://learn.microsoft.com/en-us/windows/win32/winmsg/winuser/nf-winuser-applywindowaction
     if (IsApplyWindowActionSupported())
     {
-        return ApplyPlacementExAsAction(hwnd, placement);
+        return SetPlacementWithApplyWindowAction(hwnd, placement);
     }
-#endif
 
     // Determine which monitor is best/closest.
     MonitorData targetMonitor;
@@ -891,12 +1000,18 @@ public:
 
     void SetPrevWindow(HWND hwndPrev)
     {
+        // Ignore cloaked windows.
+        if (!hwndPrev || IsCloaked(hwndPrev))
+        {
+            return;
+        }
+
         PlacementEx placementT;
         if (PlacementEx::GetPlacement(hwndPrev, &placementT))
         {
-            // If the other window is FullScreen, reject (ignore) it.
-            // We don't want to interpret the FullScreen position as a normal RECT,
-            // but we don't know the other window's normal RECT...
+            // Ignore FullScreen windows.
+            // (There isn't a general way to replicate a FullScreen window's
+            // restore position, unless we can ask that other instance for it.)
             if (!placementT.HasFlag(PlacementFlags::FullScreen))
             {
                 placementT.Cascade();
@@ -1021,7 +1136,7 @@ PlacementEx::AddRemoveWindowStyles(
 inline bool
 PlacementEx::EnterFullScreen(
     HWND hwnd,
-    LONG_PTR styles)
+    LONG_PTR stylesToRemove)
 {
     // If the FullScreen flag is not already set, update this placement to
     // the window's current position.
@@ -1042,7 +1157,7 @@ PlacementEx::EnterFullScreen(
     WI_SetFlag(flags, PlacementFlags::FullScreen);
 
     // Remove styles for window border and caption.
-    AddRemoveWindowStyles(hwnd, false /* remove styles */, styles);
+    AddRemoveWindowStyles(hwnd, false /* remove styles */, stylesToRemove);
 
     // Move the window to fit the monitor rect.
     // Also show the window (if it is hidden) and activate it.
@@ -1060,7 +1175,7 @@ PlacementEx::EnterFullScreen(
 inline bool
 PlacementEx::ExitFullScreen(
     HWND hwnd,
-    LONG_PTR styles)
+    LONG_PTR stylesToAdd)
 {
     if (!IsFullScreen())
     {
@@ -1074,7 +1189,7 @@ PlacementEx::ExitFullScreen(
     WI_ClearFlag(flags, PlacementFlags::FullScreen);
 
     // Add styles for window border and caption.
-    AddRemoveWindowStyles(hwnd, true /* add styles */, styles);
+    AddRemoveWindowStyles(hwnd, true /* add styles */, stylesToAdd);
 
     // Move the window to the restore position (where it was before entering
     // FullScreen).

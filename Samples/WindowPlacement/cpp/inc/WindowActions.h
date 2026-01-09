@@ -1,18 +1,15 @@
 #pragma once
-// Note: Included by User32Utils.h, if USE_WINDOW_ACTION_APIS is defined.
 
-//
-// Note: These APIs are only available on newer OS builds. Apps using these
-// APIs that need to run on older releases should handle a fallback when the
-// APIs fail.
-//
-
-// ========================================================================
+// Dynamically loads the API to allow running on older releases.
+bool ApplyWindowActionWrapper(HWND hwnd, WINDOW_ACTION* action);
 
 //
 // CWindowAction
 //
 // Helper class to set fields in a WINDOW_ACTION and call ApplyWindowAction.
+//
+// ApplyWindowAction: https://learn.microsoft.com/en-us/windows/win32/winmsg/winuser/nf-winuser-applywindowaction
+// WINDOW_ACTION: https://learn.microsoft.com/en-us/windows/win32/winmsg/winuser/ns-winuser-windowaction
 //
 // A Window Action describes changes to make to a top level window. Moving,
 // sizing, activating, maximizing, etc.
@@ -31,7 +28,7 @@ class CWindowAction : public WINDOW_ACTION
 public:
     CWindowAction()
     {
-        RtlZeroMemory(this, sizeof(this));
+        RtlZeroMemory(this, sizeof(*this));
     }
 
     // Calls ApplyWindowAction to apply the changes in the action to the window.
@@ -199,125 +196,24 @@ public:
     }
 };
 
-// Called by PlacementEx::SetPlacement, if IsApplyWindowActionSupported.
-// This translates the PlacementEx into a Window Action and calls ApplyWindowAction.
-// If this succeeds, the caller will return without making additional changes
-// (all the changes SetPlacement makes are made here if ApplyWindowAction is supported).
-/* static */
-inline bool
-PlacementEx::ApplyPlacementExAsAction(HWND hwnd, PlacementEx* placement)
-{
-    const bool fVirtDesktop = placement->HasFlag(PlacementFlags::VirtualDesktopId);
-    const bool fFullScreen = placement->HasFlag(PlacementFlags::FullScreen);
-
-    // Hide window temporarily if moving multiple times.
-    TempCloakWindowIf hideIf(hwnd, fVirtDesktop || fFullScreen);
-
-    CWindowAction action;
-
-    // Activate by default, unless NoActivate flag.
-    // If setting a virtual desktop this implies NoActivate.
-    if (!placement->HasFlag(PlacementFlags::NoActivate) && !fVirtDesktop)
-    {
-        action.SetActivate();
-    }
-
-    // Show window by default, unless KeepHidden and previously invisible.
-    if (!IsWindowVisible(hwnd) &&
-        !placement->HasFlag(PlacementFlags::KeepHidden))
-    {
-        action.SetVisible();
-    }
-
-    // Set Fit to Monitor by default, unless AllowPartiallyOffScreen.
-    if (!placement->HasFlag(PlacementFlags::AllowPartiallyOffScreen))
-    {
-        action.SetFitToMonitor();
-    }
-
-    // Set the state (Min/Max/Arrange/Restore).
-    //
-    // This is determined by the show command (SW_MAXIMIZE, SW_MINIMIZE, etc),
-    // and by the Arranged PlacementEx flag.
-    //
-    // If Minimize, the two PlacementEx flags RestoreToMaximized/Arranged set
-    // the restore state (when window restores from Min).
-    //
-    // If Arrange, or Min restore to Arrange, the PlacementEx has an arrange
-    // position. This is a rect within the work area in the placement, normally
-    // aligned with 2 or 3 edges of the work area. (Position does not include
-    // invisible frame bounds, WAM_FRAME_BOUNDS.)
-    if (placement->showCmd == SW_MAXIMIZE)
-    {
-        action.SetMaximized();
-    }
-    else if (IsMinimizeShowCmd(placement->showCmd))
-    {
-        if (placement->HasFlag(PlacementFlags::RestoreToMaximized))
-        {
-            action.SetMinRestoreToMaximized();
-        }
-        else if (placement->HasFlag(PlacementFlags::RestoreToArranged))
-        {
-            action.SetMinRestoreToArranged(placement->arrangeRect);
-        }
-        else
-        {
-            action.SetMinimized();
-        }
-    }
-    else if (placement->HasFlag(PlacementFlags::Arranged))
-    {
-        action.SetArranged(placement->arrangeRect);
-    }
-    else
-    {
-        action.SetRestored();
-    }
-
-    // Set the normal rect. This is the restore position if Min/Max/Arrange,
-    // or the window position if restored.
-    action.SetNormalRect(placement->normalRect);
-
-    // Set the work area and DPI. These are from the window/monitor when the
-    // placement was created, and are used to update the position as needed if
-    // the monitors have changed.
-    action.SetPreviousWorkArea(placement->workArea);
-    action.SetPreviousDpi(placement->dpi);
-
-    // Call ApplyWindowAction to apply the changes.
-    if (!action.Apply(hwnd))
-    {
-        return false;
-    }
-
-    // Enter FullScreen, if needed.
-    if (fFullScreen)
-    {
-        placement->EnterFullScreen(hwnd);
-    }
-
-#ifdef USE_VIRTUAL_DESKTOP_APIS
-    // Set virtual desktop ID, if needed.
-    if (fVirtDesktop)
-    {
-        MoveToVirtualDesktop(hwnd, placement->virtualDesktopId);
-    }
-#endif
-
-    return true;
-}
-
 // ApplyWindowAction is dynamically loaded the first time it is called.
-using fnApplyWindowAction = BOOL(*)(HWND hwnd, WINDOW_ACTION* action);
-fnApplyWindowAction pfnApplyWindowAction = nullptr;
+typedef BOOL (__stdcall *fnApplyWindowAction)(HWND, WINDOW_ACTION*);
 
 // Called once per process to load ApplyWindowAction (and check if supported).
-inline void LoadApplyWindowActionApi()
+inline fnApplyWindowAction LoadApplyWindowActionApi()
 {
+    static bool initOnce = false;
+    static fnApplyWindowAction pfnApplyWindowAction = nullptr;
+    if (initOnce)
+    {
+        return pfnApplyWindowAction;
+    }
+    initOnce = true;
+
     // Dynamically load the user32!ApplyWindowAction API.
-    pfnApplyWindowAction = reinterpret_cast<fnApplyWindowAction>(
-        GetProcAddress(LoadLibrary(L"user32.dll"), "ApplyWindowAction"));
+    pfnApplyWindowAction =
+        reinterpret_cast<fnApplyWindowAction>(
+            GetProcAddress(LoadLibrary(L"user32.dll"), "ApplyWindowAction"));
 
     // There are some OS builds that have the API export prior to the API being
     // supported. To know if the API is supported (prior to attempting to use
@@ -352,33 +248,31 @@ inline void LoadApplyWindowActionApi()
         DestroyWindow(hwnd);
         UnregisterClass(className, hInstance);
     }
+
+    return pfnApplyWindowAction;
 }
 
 // Returns true if the ApplyWindowAction API is supported on the current OS.
-bool IsApplyWindowActionSupported()
+inline bool IsApplyWindowActionSupported()
 {
-    static bool initOnce = false;
-    if (!initOnce)
-    {
-        initOnce = true;
-        LoadApplyWindowActionApi();
-    }
-
-    return (pfnApplyWindowAction != nullptr);
+    return (LoadApplyWindowActionApi() != nullptr);
 }
 
 // Calls ApplyWindowAction, if it is available and supported on the current OS.
 inline bool ApplyWindowActionWrapper(HWND hwnd, WINDOW_ACTION* action)
 {
-    if (IsApplyWindowActionSupported())
+    fnApplyWindowAction pfn = LoadApplyWindowActionApi();
+
+    if (pfn)
     {
-        if (pfnApplyWindowAction(hwnd, action))
+        if (pfn(hwnd, action))
         {
             return true;
         }
 
 #ifdef BREAK_ON_WINDOW_ACTIONS_FAILURE
         __debugbreak();
+        pfn(hwnd, action);
 #endif
     }
 
