@@ -71,55 +71,27 @@ fallbacks that use APIs supported all the way back to Win7.
  - [ApplyWindowAction](https://learn.microsoft.com/en-us/windows/win32/winmsg/winuser/nf-winuser-applywindowaction)
  - [GetCurrentMonitorTopologyId](https://learn.microsoft.com/en-us/windows/win32/winmsg/winuser/nf-winuser-getcurrentmonitortopologyid)
 
-## Overview
+## Common scenarios
 
-PlacementEx defines an object that stores a window's position and additional
-state. This simplifies the surprisingly complicated process of restoring windows
-to these stored positions. For example, storing the position when a window
-closes and using it to pick an initial position when the app launches. As
-described in detail later in this document, PlacementEx is a modern replacement
-for the APIs
-[SetWindowPlacement](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-setwindowplacement)
-and
-[GetWindowPlacement](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-getwindowplacement),
-which served this purpose in the past, but are now no longer sufficient.
-
-While most Windows apps do appear to remember their positions, the system does
-not do this automatically. Apps that remember Maximized state or positions on
-secondary monitors are storing positions themselves. This is often done by
-application frameworks, and using (in part) the APIs Get and SetWindowPlacement.
-
-Unfortunately, many applications today pick unexpected positions, especially when
-the monitors change between closing and re-opening the application, or when an
-application is closed while Arranged. Multiple monitors, Arrangement, Virtual
-Desktops, and other concepts were added to Windows years (decades) after the
-Get and SetWindowPlacement APIs were created.
-
-This README, and [PlacementEx.h](cpp\inc\PlacementEx.h), introduce fresh guidance for
-storing window positions. Apps of all sizes and complexity can copy these headers
-into their code bases, and use them to store window positions. Like the time when
-Get/SetWindowPlacement were new (circa Win3.1), apps can simply Get/SetPlacementEx
-and not worry about Arranged positions, monitor changes, virtual desktops, and
-the other 'problems' that apps using only Get/SetWindowPlacement have hit in the
-past.
-
-## Picking a Monitor
+### Picking a Monitor
 
 If an app is closed on a secondary monitor and immediately relaunches, the new
 window should be in the same place, on the same monitor. If that monitor is
 removed before the app relaunches, the new window should be created on the
-nearest monitor. (Note: Using the primary monitor instead is also fine.)
+nearest monitor (or the primary monitor, as desired).
 
 ```cpp
 HMONITOR hMonitor = MonitorFromRect(&rcNormal, MONITOR_DEFAULTTONEAREST);
 ```
 
 Using the nearest monitor to a stored position will work in most common cases,
-but it has problems. For example, if the user changes the primary monitor, or
-re-arranges the monitors (changing the relative position of the secondary
-monitors) between closing and opening an app. Using the position alone might
-cause the window to launch on a different monitor than it was closed on
-(because the right monitor is in a different position).
+but it can behave unexpectedly when *logical* positions change but *physical*
+positions don't. For example, if a user reassigns their primary monitor or
+rearranges their monitors in Settings (changing the relative position of the
+secondary monitors), without physically moving any monitors, between closing and
+opening an app. Using the position alone might cause the window to launch on a
+different physical monitor than it was closed on, even though the monitor didn't
+physically move (because that monitor is now in a different logical position).
 
 To account for monitors changing positions, it is recommended for apps that
 store past positions to store the device name for the window's nearest monitor.
@@ -133,21 +105,22 @@ if (!GetMonitorInfo(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST), &mi))
 std::wstring deviceName = mi.szDevice;
 ```
 
-When picking the monitor to create a window, first use EnumDisplayMonitors
-to loop over each monitor, and GetMonitorInfo on each monitor, to see if any
-monitor has a matching device ID. If no monitors have a matching device ID, fall
-back to the nearest monitor to the stored position.
+Use this `deviceName` when relaunching: when picking the monitor to create a
+window, first use `EnumDisplayMonitors` to loop over each monitor, then
+`GetMonitorInfo` on each monitor to see if any monitor has a matching device ID.
+If no monitors have a matching device ID, fall back to the monitor nearest to
+the stored position as before.
 
 See `PlacementEx::FindClosestMonitor` in [PlacementEx.h](cpp\inc\PlacementEx.h), and
 `MonitorData::FromDeviceName` in [MonitorData.h](cpp\inc\MonitorData.h) for an
 implementation of this algorithm.
 
-## Migrating Normal Positions
+### Migrating Normal Positions
 
-The normal rect is the name for the window position and size, not including the
-special Maximize/Minimize/Arranged positions. For Maximized, Minimized, or
-Arranged windows, the normal position is the restore position, where the window
-would go if restored.
+The **normal rect** is a window's position and size when not
+Maximized/Minimized/Arranged positions. When Maximized, Minimized, or Arranged,
+the normal position is its **restore position** (where the window would go if
+restored).
 
 Because Maximized/Arranged windows should always restore to their current
 monitor, migrating a Maximized/Arranged window requires migrating the normal
@@ -166,7 +139,7 @@ in the following steps:
 1. Offset the normal rect by the new and old work areas.
 2. Resize the normal rect (moving bottom/right sides) to scale the size from
   the old DPI to the new DPI.
-3. Adjust the position if the rect is outside the new work area.
+1. Adjust the position if the rect is outside the new work area.
  - If smaller than the work area, move the position left/right, up/down as needed.
  - If larger than the work area, move each edge to maintain the same relative
  distance to the work area.

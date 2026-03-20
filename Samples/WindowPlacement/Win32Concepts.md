@@ -13,25 +13,25 @@ It is intended as a prelude for the [RememberingWindowPositions.md](RememberingW
 
 ## HWNDs
 
-Apps create Windows using the API
-[CreateWindow](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-createwindowexa)
-and receive a handle to the window, an HWND. The window has a position, size,
-a parent, and many other fields.
+Apps create Windows using the
+[`CreateWindow`](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-createwindowexa)
+API and receive a handle to the window, an **`HWND`**. The window has a
+position, size, a parent, and many other fields.
 
 A [**Top-Level Window**](https://learn.microsoft.com/en-us/windows/win32/winmsg/about-windows#parent-or-owner-window-handle)
-is a window that is parented to the Desktop Window (specifying null as the
-parent for CreateWindow). These windows are 'free floating' windows (they are
+is a window that is parented to the **Desktop Window** (specifying `null` as the
+parent for `CreateWindow`). These windows are 'free floating' windows (they are
 not parented to another window). Apps can also create child windows, or ones
-parented to the special HWND_MESSAGE window (which is not under the Desktop
+parented to the special `HWND_MESSAGE` window (which is not under the Desktop
 Window and therefore never visible).
 
-This readme focuses primarily on Top Level Windows.
+This readme focuses primarily on Top-Level Windows.
 
-## SetWindowPos - HWNDs, position, size, ZOrder, activation, visibility
+## SetWindowPos - HWNDs, position, size, Z-Order, activation, visibility
 
 HWNDs have several [window styles](https://learn.microsoft.com/en-us/windows/win32/winmsg/window-styles),
-including `WS_VISIBLE`. Windows that do not have the visible style are not seen
-(on screen) and they do not receive input.
+including `WS_VISIBLE`. Windows that do not have this style are not seen
+(not on-screen) and do not receive input.
 
 Every top-level window has a position and size, also called the window RECT
 ([GetWindowRect](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-getwindowrect)).
